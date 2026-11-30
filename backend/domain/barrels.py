@@ -46,6 +46,15 @@ def angular_distance(left, right):
     return min(delta, 360 - delta)
 
 
+def mirror_angle(angle):
+    """Barrel angle of a raw reading when the gauge is mounted reversed.
+
+    The zero mark remains on the barrel datum, so the scale flips across it:
+    a reversed reading a corresponds to (360 - a) mod 360 on the barrel.
+    """
+    return (Decimal(360) - Decimal(angle)) % Decimal(360)
+
+
 def add_mark(conn, code, form):
     barrel(conn, code, lock=True)
     if conn.execute("SELECT 1 FROM ring_soaks WHERE barrel_code=%s LIMIT 1", (code,)).fetchone():

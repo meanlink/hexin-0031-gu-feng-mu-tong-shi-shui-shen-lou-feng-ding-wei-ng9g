@@ -22,12 +22,25 @@ def record(conn, ref, form, actor):
     check_collecting(item)
     if item["kind"] == "retest":
         permitted = conn.execute(
-            """SELECT 1 FROM seam_retests r JOIN seam_repairs t USING (ticket)
+            """SELECT 1
+               FROM seam_retests r
+               JOIN seam_repairs t USING (ticket)
+               JOIN seam_repair_basis b ON b.ticket=t.ticket
                JOIN soak_drops d ON d.test_ref=t.baseline_ref
-               WHERE r.test_ref=%s AND d.angle_deg=%s""", (ref, form.angle_deg),
+               WHERE r.test_ref=%s
+                 AND (
+                      (b.orientation='forward' AND %s = d.angle_deg)
+                   OR (b.orientation='reversed' AND %s = (360 - d.angle_deg) %% 360)
+                 )
+               LIMIT 1""",
+            (ref, form.angle_deg, form.angle_deg),
         ).fetchone()
         if not permitted:
-            raise DomainError(409, "Retest must use the original datum angles")
+            raise DomainError(
+                409,
+                "Retest points must reproduce the barrel angles captured by every "
+                "orientation on the repair ticket",
+            )
     elif len(points(conn, ref)) >= 36:
         raise DomainError(409, "A soak supports at most 36 water readings")
     return conn.execute(

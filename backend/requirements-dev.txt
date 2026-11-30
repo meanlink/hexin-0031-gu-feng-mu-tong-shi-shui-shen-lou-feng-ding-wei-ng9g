@@ -1,0 +1,6 @@
+# Test-only dependencies. Runtime requirements stay in requirements.txt.
+# Install with: pip install -r requirements.txt -r requirements-dev.txt
+-r requirements.txt
+pytest==8.3.5
+httpx==0.29.0
+fakeredis==2.41.0

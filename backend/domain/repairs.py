@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.errors import DomainError
-from domain.localization import latest
+from domain.localization import repair_evidence
 
 
 class RepairRequest(BaseModel):
@@ -28,15 +28,38 @@ def repair(conn, ticket, *, lock=False):
 
 
 def open_ticket(conn, form, actor):
-    localization = latest(conn, form.baseline_ref)
-    if localization["outcome"] != "located":
-        raise DomainError(409, "Only a confident localization can issue a seam repair ticket")
-    if localization["seam_tag"] != form.seam_tag:
+    evidence = repair_evidence(conn, form.baseline_ref)
+    tags = {row["seam_tag"] for row in evidence}
+    if form.seam_tag not in tags:
         raise DomainError(409, "The repair seam must match the localized mark")
-    return conn.execute(
-        """INSERT INTO seam_repairs (ticket,baseline_ref,seam_tag,opened_by)
-           VALUES (%s,%s,%s,%s) RETURNING *""", (form.ticket, form.baseline_ref, form.seam_tag, actor),
+    direction = evidence[0]["orientation"] if len(evidence) == 1 else None
+    code = evidence[0]["barrel_code"]
+    ticket = conn.execute(
+        """INSERT INTO seam_repairs (ticket,baseline_ref,barrel_code,seam_tag,gauge_direction,opened_by)
+           VALUES (%s,%s,%s,%s,%s,%s) RETURNING *""",
+        (form.ticket, form.baseline_ref, code, form.seam_tag, direction, actor),
     ).fetchone()
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            """INSERT INTO seam_repair_basis (ticket,test_ref,barrel_code,orientation,seam_tag)
+               VALUES (%s,%s,%s,%s,%s)""",
+            [(form.ticket, form.baseline_ref, code, row["orientation"], row["seam_tag"])
+             for row in evidence],
+        )
+    ticket["localization_basis"] = basis(conn, form.ticket)
+    return ticket
+
+
+def basis(conn, ticket):
+    return conn.execute(
+        """SELECT b.test_ref,b.orientation,b.seam_tag,b.barrel_code,
+                  o.outcome,o.peak_deg,o.sample_digest,o.version_no
+           FROM seam_repair_basis b
+           JOIN gauge_orientations o
+             ON o.test_ref=b.test_ref AND o.orientation=b.orientation
+           WHERE b.ticket=%s ORDER BY b.orientation""",
+        (ticket,),
+    ).fetchall()
 
 
 def transition(conn, ticket, phase, signer=None):
@@ -71,9 +94,18 @@ def sign(conn, ticket, actor):
 
 def history(conn, ticket):
     row = repair(conn, ticket)
-    row["attempts"] = conn.execute(
+    row["localization_basis"] = basis(conn, ticket)
+    attempts = conn.execute(
         """SELECT w.turn_no,w.technique,w.note,w.operator,r.test_ref,r.outcome,r.maximum_ml,r.total_ml
            FROM seam_work w LEFT JOIN seam_retests r ON r.work_id=w.id
            WHERE w.ticket=%s ORDER BY w.turn_no""", (ticket,),
     ).fetchall()
+    for attempt in attempts:
+        if attempt["test_ref"]:
+            attempt["retest_points"] = conn.execute(
+                "SELECT angle_deg,recovered_ml,operator FROM soak_drops WHERE test_ref=%s "
+                "ORDER BY angle_deg",
+                (attempt["test_ref"],),
+            ).fetchall()
+    row["attempts"] = attempts
     return row
